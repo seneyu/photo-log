@@ -29,7 +29,7 @@ export default function PinUploadModal({
 
   const MAX_FILE_SIZE_BYTES = 10485760; // max per file 10MB (10 * 1024 * 1024)
   const COMPRESSION_THRESHOLD_BYTES = 1048576; // threshold 1MB (1 * 1024 * 1024)
-  const MAX_TOTAL_BYTES = 7340032; // under the 8MB body limit, leaving headroom
+  const MAX_TOTAL_BYTES = 4194304; // under the Vercel's cap ~4.5MB body limit, leaving headroom
 
   // handle and validate file change
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -111,12 +111,19 @@ export default function PinUploadModal({
     formData.delete("photo_files");
     validFiles.forEach((file) => formData.append("photo_files", file));
 
-    const { success, error } = await createPin(formData);
+    try {
+      const { success, error } = await createPin(formData);
 
-    if (!success) {
+      if (success) {
+        toggleModal();
+        return;
+      }
       setPostErrorMessage(error);
-      setIsSubmitting(false);
-    } else toggleModal();
+    } catch (err) {
+      console.error("Pin upload failed: ", err);
+      setPostErrorMessage("Upload failed. Please try again.");
+    }
+    setIsSubmitting(false);
   };
 
   return (
