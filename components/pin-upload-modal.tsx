@@ -6,6 +6,7 @@ import LocationSearchInput from "./location-search-input";
 import { X } from "lucide-react";
 import imageCompression from "browser-image-compression";
 import { getTodaysDate } from "@/lib/utils";
+import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 
 export default function PinUploadModal({
   toggleModal,
@@ -81,9 +82,16 @@ export default function PinUploadModal({
     });
 
     const processedFiles = await Promise.all(processPromises);
-    const approvedFiles = processedFiles.filter(
-      (file): file is File => file !== null,
-    );
+    const approvedFiles = processedFiles.filter((file): file is File => {
+      if (file === null) return false;
+
+      if (file.size > MAX_UPLOAD_BYTES) {
+        errors.push(`${file.name} is still over 2MB after compression.`);
+        return false;
+      }
+
+      return true;
+    });
 
     // check the total before putting anything in the state
     const totalSize = approvedFiles.reduce((sum, file) => sum + file.size, 0);
