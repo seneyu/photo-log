@@ -27,9 +27,10 @@ export default function PinUploadModal({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const MAX_FILE_SIZE_BYTES = 10485760; // max per file 10MB (10 * 1024 * 1024)
-  const COMPRESSION_THRESHOLD_BYTES = 1048576; // threshold 1MB (1 * 1024 * 1024)
-  const MAX_TOTAL_BYTES = 4194304; // under the Vercel's cap ~4.5MB body limit, leaving headroom
+  const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // max per file 10MB
+  const TARGET_FILE_MB = 0.8;
+  const COMPRESSION_THRESHOLD_BYTES = TARGET_FILE_MB * 1024 * 1024; // threshold
+  const MAX_TOTAL_BYTES = 4 * 1024 * 1024; // under the Vercel's cap ~4.5MB body limit, leaving headroom
 
   // handle and validate file change
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -46,7 +47,7 @@ export default function PinUploadModal({
     const errors: string[] = [];
 
     const options = {
-      maxSizeMB: 1,
+      maxSizeMB: TARGET_FILE_MB,
       maxWidthOrHeight: 1920,
       useWebWorker: true,
     };
