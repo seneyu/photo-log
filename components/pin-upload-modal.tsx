@@ -7,6 +7,7 @@ import { X } from "lucide-react";
 import imageCompression from "browser-image-compression";
 import { getTodaysDate } from "@/lib/utils";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { getUploadUrl } from "@/lib/actions/s3";
 
 export default function PinUploadModal({
   toggleModal,
@@ -118,9 +119,26 @@ export default function PinUploadModal({
 
     // delete uncompressed raw files and manually append optimized file from state container array
     formData.delete("photo_files");
-    validFiles.forEach((file) => formData.append("photo_files", file));
 
     try {
+      for (const file of validFiles) {
+        const result = await getUploadUrl(file.type, file.size);
+
+        if (!result.success || !result.url || !result.key) {
+          throw new Error(result.error ?? "Could not get upload URL");
+        }
+
+        const res = await fetch(result.url, {
+          method: "PUT",
+          headers: { "Content-Type": file.type },
+          body: file,
+        });
+
+        if (!res.ok) throw new Error(`S3 upload failed: ${res.status}`);
+
+        formData.append("photo_keys", result.key);
+      }
+
       const { success, error } = await createPin(formData);
 
       if (success) {

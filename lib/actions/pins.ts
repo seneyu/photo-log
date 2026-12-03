@@ -26,33 +26,25 @@ export async function createPin(formData: FormData) {
   }
 
   // process formData
-  const files = formData.getAll("photo_files") as File[];
   const caption = formData.get("caption");
   const location_name = formData.get("location_name");
   const latitude = formData.get("lat");
   const longitude = formData.get("lng");
   const visited_at = formData.get("visited_at");
+  const keys = formData
+    .getAll("photo_keys")
+    .filter((k): k is string => typeof k === "string");
 
-  // upload photos to supabase file storage and retrieve photo urls
-  for (const file of files) {
-    const path = `${user?.id}/${crypto.randomUUID()}-${file.name}`;
-    const { error } = await supabase.storage
-      .from("photo-uploads")
-      .upload(path, file);
+  if (
+    keys.length < 1 ||
+    keys.length > 5 ||
+    !keys.every((k) => k.startsWith(`${user.id}/`))
+  ) {
+    return { success: false, error: "Invalid photos." };
+  }
 
-    if (error) {
-      console.error(
-        "Error in createPin server action. Photos upload failed: ",
-        error,
-      );
-      return { success: false, error: "Failed to upload photos." };
-    }
-
-    // get photos urls
-    const { data: urlData } = supabase.storage
-      .from("photo-uploads")
-      .getPublicUrl(path);
-    photo_urls.push(urlData.publicUrl);
+  for (const key of keys) {
+    photo_urls.push(key);
   }
 
   // insert data to pins table
