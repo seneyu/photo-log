@@ -4,6 +4,7 @@ import { MapStoreProvider } from "@/providers/map-store-provider";
 import { headers } from "next/headers";
 import MapPanel from "@/components/map-panel-client";
 import { getDeviceDetail, getNextCursor, hasMorePins } from "@/lib/pagination";
+import { resolvePhotoUrl } from "@/lib/photo-urls";
 
 export default async function MapPage() {
   const supabase = await createClient();
@@ -39,6 +40,13 @@ export default async function MapPage() {
   const pinsArray = initialPins ?? [];
   const mapPinsArray = mapPins ?? [];
 
+  const signedPins = await Promise.all(
+    pinsArray.map(async (pin) => ({
+      ...pin,
+      photo_urls: await Promise.all(pin.photo_urls.map(resolvePhotoUrl)),
+    })),
+  );
+
   // generate the cursor pointer
   const { nextCursorId, nextCursorCreatedAt } = getNextCursor(pinsArray);
   const hasMoreInitial = hasMorePins(pinsArray.length, mapPinsArray.length);
@@ -56,7 +64,7 @@ export default async function MapPage() {
         {/* Feed column - 40% */}
         <Feedpanel
           user={user}
-          initialPins={initialPins ?? []}
+          initialPins={signedPins ?? []}
           nextCursorId={nextCursorId}
           nextCursorCreatedAt={nextCursorCreatedAt}
           limit={paginationLimit}
