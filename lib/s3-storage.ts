@@ -1,4 +1,4 @@
-import "server-only";
+import "server-only"; // prevent leaks into client-side
 import { getViewUrl } from "./actions/s3";
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { s3 } from "./s3-client";
