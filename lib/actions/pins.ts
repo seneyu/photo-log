@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { isDemoAccount } from "../utils";
-import { resolvePhotoUrl } from "../resolve-photo-url";
+import { deleteS3Object, resolvePhotoUrl } from "../s3-storage";
 
 export async function createPin(formData: FormData) {
   const photo_urls: string[] = [];
@@ -158,9 +158,14 @@ export async function deletePin(pinId: string) {
   }
 
   // extract and parse the storage file paths from the public url strings
-  const photoUrls = deletedPin[0].photo_urls || [];
+  const photoUrls: string[] = deletedPin[0].photo_urls || [];
+
+  const s3Keys = photoUrls.filter((key) => !key.startsWith("http"));
+
+  // delete files in supabase storage (old setup)
   const filesToDelete = photoUrls
-    .map((url: string) => {
+    .filter((key) => key.startsWith("http"))
+    .map((url) => {
       const parts = url.split("photo-uploads/");
       return parts.length > 1
         ? decodeURIComponent(parts[1].split("?")[0])
@@ -176,13 +181,24 @@ export async function deletePin(pinId: string) {
 
     // log as a warning instead of crashing because database row is already gone
     if (storageError || removed?.length !== filesToDelete.length) {
-      console.warn("Storage cleanup incomplete: ", {
+      console.warn("Supabase cleanup failed: ", {
         storageError,
         removed,
         filesToDelete,
       });
     }
   }
+
+  // delete files in s3 (migration)
+  const results = await Promise.allSettled(
+    s3Keys.map((k) => deleteS3Object(k)),
+  );
+
+  results.forEach((res, i) => {
+    if (res.status === "rejected") {
+      console.warn("S3 cleanup failed: ", s3Keys[i], res.reason);
+    }
+  });
 
   revalidatePath("/map");
   return { success: true, error: "" };

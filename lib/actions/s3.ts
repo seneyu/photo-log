@@ -1,13 +1,10 @@
 "use server";
 
+import { s3 } from "../s3-client";
 import { createClient } from "../supabase/server";
 import { isDemoAccount } from "../utils";
 
-import {
-  S3Client,
-  PutObjectCommand,
-  GetObjectCommand,
-} from "@aws-sdk/client-s3";
+import { PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const EXTENSIONS: Record<string, string> = {
@@ -15,11 +12,6 @@ const EXTENSIONS: Record<string, string> = {
   "image/png": "png",
   "image/webp": "webp",
 };
-
-const s3 = new S3Client({
-  region: process.env.AWS_REGION!,
-  requestChecksumCalculation: "WHEN_REQUIRED",
-});
 
 export async function getUploadUrl(contentType: string, size: number) {
   const supabase = await createClient();
