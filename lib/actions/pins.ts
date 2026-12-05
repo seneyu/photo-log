@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { isDemoAccount } from "../utils";
+import { resolvePhotoUrl } from "../resolve-photo-url";
 
 export async function createPin(formData: FormData) {
   const photo_urls: string[] = [];
@@ -199,7 +200,9 @@ export async function fetchMorePins(
   } = await supabase.auth.getUser();
 
   if (!user) {
-    console.error("Error in deletePin server action. No authenticated user.");
+    console.error(
+      "Error in fetchMorePins server action. No authenticated user.",
+    );
     return { success: false, error: "Not authenticated." };
   }
 
@@ -215,14 +218,27 @@ export async function fetchMorePins(
     )
     .limit(limit);
 
-  const nextCursor = data?.length === limit ? data[data.length - 1].id : null;
-  const nextCreatedAt =
-    data?.length === limit ? data[data.length - 1].created_at : null;
-
-  if (error) {
+  if (error || !data) {
     console.error("Error in fetchMorePins server action: ", error);
     return { success: false, error: "Failed to fetch more pins." };
   }
 
-  return { success: true, data, nextCursor, nextCreatedAt, error: "" };
+  const nextCursor = data.length === limit ? data[data.length - 1].id : null;
+  const nextCreatedAt =
+    data.length === limit ? data[data.length - 1].created_at : null;
+
+  const signedPins = await Promise.all(
+    data.map(async (pin) => ({
+      ...pin,
+      photo_urls: await Promise.all(pin.photo_urls.map(resolvePhotoUrl)),
+    })),
+  );
+
+  return {
+    success: true,
+    data: signedPins,
+    nextCursor,
+    nextCreatedAt,
+    error: "",
+  };
 }

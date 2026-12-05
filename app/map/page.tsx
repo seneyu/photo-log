@@ -4,7 +4,7 @@ import { MapStoreProvider } from "@/providers/map-store-provider";
 import { headers } from "next/headers";
 import MapPanel from "@/components/map-panel-client";
 import { getDeviceDetail, getNextCursor, hasMorePins } from "@/lib/pagination";
-import { resolvePhotoUrl } from "@/lib/photo-urls";
+import { resolvePhotoUrl } from "@/lib/resolve-photo-url";
 
 export default async function MapPage() {
   const supabase = await createClient();
