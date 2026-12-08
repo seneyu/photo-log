@@ -32,19 +32,19 @@ export async function createPin(formData: FormData) {
   const latitude = formData.get("lat");
   const longitude = formData.get("lng");
   const visited_at = formData.get("visited_at");
-  const keys = formData
+  const photo_keys = formData
     .getAll("photo_keys")
     .filter((k): k is string => typeof k === "string");
 
   if (
-    keys.length < 1 ||
-    keys.length > 5 ||
-    !keys.every((k) => k.startsWith(`${user.id}/`))
+    photo_keys.length < 1 ||
+    photo_keys.length > 5 ||
+    !photo_keys.every((k) => k.startsWith(`${user.id}/`))
   ) {
     return { success: false, error: "Invalid photos." };
   }
 
-  for (const key of keys) {
+  for (const key of photo_keys) {
     photo_urls.push(key);
   }
 
@@ -64,6 +64,9 @@ export async function createPin(formData: FormData) {
       "Error in createPin server action. Insert data failed: ",
       error,
     );
+
+    // pin was not saved, cleanup orphan files
+    await Promise.allSettled(photo_keys.map((k) => deleteS3Object(k)));
 
     return { success: false, error: "Failed to save data." };
   }
@@ -113,8 +116,6 @@ export async function updatePin(
     })
     .eq("id", pinId)
     .eq("user_id", user.id);
-  // .select()
-  // .single();
 
   if (error) {
     console.error("Error in updatePin server action: ", error);
@@ -246,7 +247,9 @@ export async function fetchMorePins(
   const signedPins = await Promise.all(
     data.map(async (pin) => ({
       ...pin,
-      photo_urls: await Promise.all(pin.photo_urls.map(resolvePhotoUrl)),
+      photo_urls: await Promise.all(
+        pin.photo_urls.map((url: string) => resolvePhotoUrl(url)),
+      ),
     })),
   );
 
