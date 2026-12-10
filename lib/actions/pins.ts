@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { isDemoAccount } from "../utils";
+import { deleteS3Object, resolvePhotoUrl } from "../s3-storage";
 
 export async function createPin(formData: FormData) {
   const photo_urls: string[] = [];
@@ -26,33 +27,25 @@ export async function createPin(formData: FormData) {
   }
 
   // process formData
-  const files = formData.getAll("photo_files") as File[];
   const caption = formData.get("caption");
   const location_name = formData.get("location_name");
   const latitude = formData.get("lat");
   const longitude = formData.get("lng");
   const visited_at = formData.get("visited_at");
+  const photo_keys = formData
+    .getAll("photo_keys")
+    .filter((k): k is string => typeof k === "string");
 
-  // upload photos to supabase file storage and retrieve photo urls
-  for (const file of files) {
-    const path = `${user?.id}/${crypto.randomUUID()}-${file.name}`;
-    const { error } = await supabase.storage
-      .from("photo-uploads")
-      .upload(path, file);
+  if (
+    photo_keys.length < 1 ||
+    photo_keys.length > 5 ||
+    !photo_keys.every((k) => k.startsWith(`${user.id}/`))
+  ) {
+    return { success: false, error: "Invalid photos." };
+  }
 
-    if (error) {
-      console.error(
-        "Error in createPin server action. Photos upload failed: ",
-        error,
-      );
-      return { success: false, error: "Failed to upload photos." };
-    }
-
-    // get photos urls
-    const { data: urlData } = supabase.storage
-      .from("photo-uploads")
-      .getPublicUrl(path);
-    photo_urls.push(urlData.publicUrl);
+  for (const key of photo_keys) {
+    photo_urls.push(key);
   }
 
   // insert data to pins table
@@ -71,6 +64,9 @@ export async function createPin(formData: FormData) {
       "Error in createPin server action. Insert data failed: ",
       error,
     );
+
+    // pin was not saved, cleanup orphan files
+    await Promise.allSettled(photo_keys.map((k) => deleteS3Object(k)));
 
     return { success: false, error: "Failed to save data." };
   }
@@ -120,8 +116,6 @@ export async function updatePin(
     })
     .eq("id", pinId)
     .eq("user_id", user.id);
-  // .select()
-  // .single();
 
   if (error) {
     console.error("Error in updatePin server action: ", error);
@@ -165,9 +159,14 @@ export async function deletePin(pinId: string) {
   }
 
   // extract and parse the storage file paths from the public url strings
-  const photoUrls = deletedPin[0].photo_urls || [];
+  const photoUrls: string[] = deletedPin[0].photo_urls || [];
+
+  const s3Keys = photoUrls.filter((key) => !key.startsWith("http"));
+
+  // delete files in supabase storage (old setup)
   const filesToDelete = photoUrls
-    .map((url: string) => {
+    .filter((key) => key.startsWith("http"))
+    .map((url) => {
       const parts = url.split("photo-uploads/");
       return parts.length > 1
         ? decodeURIComponent(parts[1].split("?")[0])
@@ -183,13 +182,24 @@ export async function deletePin(pinId: string) {
 
     // log as a warning instead of crashing because database row is already gone
     if (storageError || removed?.length !== filesToDelete.length) {
-      console.warn("Storage cleanup incomplete: ", {
+      console.warn("Supabase cleanup failed: ", {
         storageError,
         removed,
         filesToDelete,
       });
     }
   }
+
+  // delete files in s3 (migration)
+  const results = await Promise.allSettled(
+    s3Keys.map((k) => deleteS3Object(k)),
+  );
+
+  results.forEach((res, i) => {
+    if (res.status === "rejected") {
+      console.warn("S3 cleanup failed: ", s3Keys[i], res.reason);
+    }
+  });
 
   revalidatePath("/map");
   return { success: true, error: "" };
@@ -207,7 +217,9 @@ export async function fetchMorePins(
   } = await supabase.auth.getUser();
 
   if (!user) {
-    console.error("Error in deletePin server action. No authenticated user.");
+    console.error(
+      "Error in fetchMorePins server action. No authenticated user.",
+    );
     return { success: false, error: "Not authenticated." };
   }
 
@@ -223,14 +235,29 @@ export async function fetchMorePins(
     )
     .limit(limit);
 
-  const nextCursor = data?.length === limit ? data[data.length - 1].id : null;
-  const nextCreatedAt =
-    data?.length === limit ? data[data.length - 1].created_at : null;
-
-  if (error) {
+  if (error || !data) {
     console.error("Error in fetchMorePins server action: ", error);
     return { success: false, error: "Failed to fetch more pins." };
   }
 
-  return { success: true, data, nextCursor, nextCreatedAt, error: "" };
+  const nextCursor = data.length === limit ? data[data.length - 1].id : null;
+  const nextCreatedAt =
+    data.length === limit ? data[data.length - 1].created_at : null;
+
+  const signedPins = await Promise.all(
+    data.map(async (pin) => ({
+      ...pin,
+      photo_urls: await Promise.all(
+        pin.photo_urls.map((url: string) => resolvePhotoUrl(url)),
+      ),
+    })),
+  );
+
+  return {
+    success: true,
+    data: signedPins,
+    nextCursor,
+    nextCreatedAt,
+    error: "",
+  };
 }

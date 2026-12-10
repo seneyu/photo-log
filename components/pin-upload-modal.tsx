@@ -6,6 +6,8 @@ import LocationSearchInput from "./location-search-input";
 import { X } from "lucide-react";
 import imageCompression from "browser-image-compression";
 import { getTodaysDate } from "@/lib/utils";
+import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { getUploadUrl } from "@/lib/actions/s3";
 
 export default function PinUploadModal({
   toggleModal,
@@ -27,9 +29,10 @@ export default function PinUploadModal({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const MAX_FILE_SIZE_BYTES = 10485760; // max per file 10MB (10 * 1024 * 1024)
-  const COMPRESSION_THRESHOLD_BYTES = 1048576; // threshold 1MB (1 * 1024 * 1024)
-  const MAX_TOTAL_BYTES = 7340032; // under the 8MB body limit, leaving headroom
+  const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // max per file 10MB
+  const TARGET_FILE_MB = 0.8;
+  const COMPRESSION_THRESHOLD_BYTES = TARGET_FILE_MB * 1024 * 1024; // threshold
+  const MAX_TOTAL_BYTES = 4 * 1024 * 1024; // under the Vercel's cap ~4.5MB body limit, leaving headroom
 
   // handle and validate file change
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -46,7 +49,7 @@ export default function PinUploadModal({
     const errors: string[] = [];
 
     const options = {
-      maxSizeMB: 1,
+      maxSizeMB: TARGET_FILE_MB,
       maxWidthOrHeight: 1920,
       useWebWorker: true,
     };
@@ -80,9 +83,16 @@ export default function PinUploadModal({
     });
 
     const processedFiles = await Promise.all(processPromises);
-    const approvedFiles = processedFiles.filter(
-      (file): file is File => file !== null,
-    );
+    const approvedFiles = processedFiles.filter((file): file is File => {
+      if (file === null) return false;
+
+      if (file.size > MAX_UPLOAD_BYTES) {
+        errors.push(`${file.name} is still over 2MB after compression.`);
+        return false;
+      }
+
+      return true;
+    });
 
     // check the total before putting anything in the state
     const totalSize = approvedFiles.reduce((sum, file) => sum + file.size, 0);
@@ -109,14 +119,38 @@ export default function PinUploadModal({
 
     // delete uncompressed raw files and manually append optimized file from state container array
     formData.delete("photo_files");
-    validFiles.forEach((file) => formData.append("photo_files", file));
 
-    const { success, error } = await createPin(formData);
+    try {
+      for (const file of validFiles) {
+        const result = await getUploadUrl(file.type, file.size);
 
-    if (!success) {
+        if (!result.success || !result.url || !result.key) {
+          throw new Error(result.error ?? "Could not get upload URL");
+        }
+
+        const res = await fetch(result.url, {
+          method: "PUT",
+          headers: { "Content-Type": file.type },
+          body: file,
+        });
+
+        if (!res.ok) throw new Error(`S3 upload failed: ${res.status}`);
+
+        formData.append("photo_keys", result.key);
+      }
+
+      const { success, error } = await createPin(formData);
+
+      if (success) {
+        toggleModal();
+        return;
+      }
       setPostErrorMessage(error);
-      setIsSubmitting(false);
-    } else toggleModal();
+    } catch (err) {
+      console.error("Pin upload failed: ", err);
+      setPostErrorMessage("Upload failed. Please try again.");
+    }
+    setIsSubmitting(false);
   };
 
   return (

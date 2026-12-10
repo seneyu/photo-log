@@ -15,6 +15,16 @@ import {
 } from "@/lib/actions/pins";
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
+import { deleteS3Object, resolvePhotoUrl } from "@/lib/s3-storage";
+
+// mock server-only module
+vi.mock("server-only", () => ({}));
+
+// mock s3 helpers
+vi.mock("@/lib/s3-storage", () => ({
+  resolvePhotoUrl: vi.fn(async (key: string) => `signed:${key}`),
+  deleteS3Object: vi.fn(),
+}));
 
 // mock supabase server client constructor
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
@@ -24,7 +34,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 type MockSupabaseClient = {
   auth: { getUser: Mock };
-  storage: { from: Mock; upload: Mock; getPublicUrl: Mock; remove?: Mock };
+  storage: { from: Mock; remove: Mock };
   from: Mock;
   insert: Mock;
   update: Mock;
@@ -35,6 +45,24 @@ type MockSupabaseClient = {
   limit: Mock;
   eq: Mock;
 };
+
+const validFields = {
+  caption: "Amazing view!",
+  location_name: "Golden Gate Park",
+  lat: "37.7697",
+  lng: "-122.4769",
+  visited_at: "2026-01-01",
+};
+
+function makeFormData(
+  photoKeys: string[] = [],
+  fields: Record<string, string> = validFields,
+) {
+  const formData = new FormData();
+  Object.entries(fields).forEach(([k, v]) => formData.append(k, v));
+  photoKeys.forEach((key) => formData.append("photo_keys", key));
+  return formData;
+}
 
 describe("Pins Server Actions", () => {
   let mockSupabase: MockSupabaseClient;
@@ -53,10 +81,7 @@ describe("Pins Server Actions", () => {
       },
       storage: {
         from: vi.fn().mockReturnThis(),
-        upload: vi.fn().mockResolvedValue({ error: null }),
-        getPublicUrl: vi
-          .fn()
-          .mockReturnValue({ data: { publicUrl: "http://fake-url.jpg" } }),
+        remove: vi.fn().mockResolvedValue({ data: [], error: null }),
       },
       from: vi.fn().mockReturnThis(),
       insert: vi.fn().mockReturnThis(),
@@ -100,41 +125,68 @@ describe("Pins Server Actions", () => {
       const result = await createPin(formData);
 
       expect(result).toEqual({ success: false, error: "Not authenticated." });
+      expect(mockSupabase.insert).not.toHaveBeenCalled();
     });
 
-    it("returns an error when photo upload fails", async () => {
-      // intercepting final query resolve
-      mockSupabase.storage.upload.mockResolvedValue({
-        error: { message: "upload failed" },
+    it("returns an error when no photo_keys presented", async () => {
+      const form = makeFormData([]);
+
+      const result = await createPin(form);
+
+      expect(result).toEqual({ success: false, error: "Invalid photos." });
+      expect(mockSupabase.insert).not.toHaveBeenCalled();
+    });
+
+    it("returns an error when more than 5 photo_keys presented", async () => {
+      const form = makeFormData([
+        "user_123/test1.jpg",
+        "user_123/test2.jpg",
+        "user_123/test3.jpg",
+        "user_123/test4.jpg",
+        "user_123/test5.jpg",
+        "user_123/test6.jpg",
+      ]);
+
+      const result = await createPin(form);
+
+      expect(result).toEqual({ success: false, error: "Invalid photos." });
+      expect(mockSupabase.insert).not.toHaveBeenCalled();
+    });
+
+    it("returns an error when photo_keys is from another user", async () => {
+      const form = makeFormData(["another_user/test.jpg"]);
+
+      const result = await createPin(form);
+
+      expect(result).toEqual({ success: false, error: "Invalid photos." });
+      expect(mockSupabase.insert).not.toHaveBeenCalled();
+    });
+
+    it("deletes uploaded S3 files when the insert fails", async () => {
+      mockSupabase.insert.mockResolvedValueOnce({
+        error: { message: "error" },
       });
 
-      const formData = new FormData();
-      formData.append("photo_files", new File(["fake"], "test.jpg"));
+      const form = makeFormData(["user_123/test.jpg"]);
 
-      const result = await createPin(formData);
+      const result = await createPin(form);
 
-      expect(result).toEqual({
-        success: false,
-        error: "Failed to upload photos.",
-      });
+      expect(result).toEqual({ success: false, error: "Failed to save data." });
+      expect(deleteS3Object).toHaveBeenCalledTimes(1);
+      expect(deleteS3Object).toHaveBeenCalledWith("user_123/test.jpg");
+      expect(revalidatePath).not.toHaveBeenCalled();
     });
 
     it("successfully creates a pin when input is fully valid", async () => {
-      const formData = new FormData();
-      formData.append("photo_files", new File(["fake"], "test.jpg"));
-      formData.append("caption", "Amazing view!");
-      formData.append("location_name", "Golden Gate Park");
-      formData.append("lat", "37.7697");
-      formData.append("lng", "-122.4769");
-      formData.append("visited_at", "2026-01-01");
+      const form = makeFormData(["user_123/test.jpg"]);
 
-      const result = await createPin(formData);
+      const result = await createPin(form);
 
       expect(result).toEqual({ success: true, error: "" });
       expect(mockSupabase.insert).toHaveBeenCalledWith(
         expect.objectContaining({
           user_id: "user_123",
-          photo_urls: ["http://fake-url.jpg"],
+          photo_urls: ["user_123/test.jpg"],
           caption: "Amazing view!",
           location_name: "Golden Gate Park",
           lat: 37.7697,
@@ -156,6 +208,7 @@ describe("Pins Server Actions", () => {
 
     it("successfully updates a pin when authenticated", async () => {
       const result = await updatePin("pin_123", validUpdates);
+
       expect(result).toEqual({ success: true, error: "" });
       expect(mockSupabase.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -175,6 +228,7 @@ describe("Pins Server Actions", () => {
       }));
 
       const result = await updatePin("pin_123", validUpdates);
+
       expect(result).toEqual({
         success: false,
         error: "Failed to update pin.",
@@ -188,7 +242,7 @@ describe("Pins Server Actions", () => {
         eq: vi.fn().mockImplementation(() => ({
           select: vi.fn().mockResolvedValue({
             error: null,
-            data: [{ photo_urls: ["https://example.com"] }],
+            data: [{ photo_urls: ["user_123/test.jpg"] }],
           }),
         })),
       }));
@@ -198,7 +252,9 @@ describe("Pins Server Actions", () => {
       });
 
       const result = await deletePin("pin_123");
+
       expect(result).toEqual({ success: true, error: "" });
+      expect(deleteS3Object).toHaveBeenCalledWith("user_123/test.jpg");
       expect(mockSupabase.delete).toHaveBeenCalled();
       expect(mockSupabase.eq).toHaveBeenCalledWith("id", "pin_123");
       expect(revalidatePath).toHaveBeenCalledWith("/map");
@@ -207,29 +263,70 @@ describe("Pins Server Actions", () => {
 
   describe("fetchMorePins", () => {
     const mockPinsData = [
-      { id: "pin_1", created_at: "2026-09-10" },
-      { id: "pin_2", created_at: "2026-09-09" },
+      {
+        id: "pin_1",
+        created_at: "2026-09-10",
+        photo_urls: ["user_123/test1.jpg", "user_123/test2.jpg"],
+      },
+      {
+        id: "pin_2",
+        created_at: "2026-09-09",
+        photo_urls: ["https://supabase.co/test.jpg"],
+      },
     ];
 
-    it("fetches pins and calculates pagination cursors when hitting the limit", async () => {
+    it("returns signed pins and cursors when hitting the limit", async () => {
       mockSupabase.limit.mockResolvedValue({ data: mockPinsData, error: null });
 
       const result = await fetchMorePins("pin_0", "2026-09-11", 2);
+
       expect(result).toEqual({
         success: true,
-        data: mockPinsData,
+        data: mockPinsData.map((pin) => ({
+          ...pin,
+          photo_urls: pin.photo_urls.map((url) => `signed:${url}`),
+        })),
         nextCursor: "pin_2",
         nextCreatedAt: "2026-09-09",
         error: "",
       });
     });
 
+    it("signs every photo in every pin", async () => {
+      mockSupabase.limit.mockResolvedValue({ data: mockPinsData, error: null });
+
+      await fetchMorePins("pin_0", "2026-09-11", 2);
+
+      expect(resolvePhotoUrl).toHaveBeenCalledTimes(3);
+      expect(resolvePhotoUrl).toHaveBeenCalledWith("user_123/test1.jpg");
+      expect(resolvePhotoUrl).toHaveBeenCalledWith("user_123/test2.jpg");
+      expect(resolvePhotoUrl).toHaveBeenCalledWith(
+        "https://supabase.co/test.jpg",
+      );
+    });
+
     it("returns null cursors if returned data length is less than the limit", async () => {
       mockSupabase.limit.mockResolvedValue({ data: mockPinsData, error: null });
 
       const result = await fetchMorePins("pin_0", "2026-09-11", 5);
+
       expect(result.nextCursor).toBeNull();
       expect(result.nextCreatedAt).toBeNull();
+    });
+
+    it("returns an error and signs nothing when the query fails", async () => {
+      mockSupabase.limit.mockResolvedValue({
+        data: null,
+        error: { message: "error" },
+      });
+
+      const result = await fetchMorePins("pin_0", "2026-09-11", 5);
+
+      expect(result).toEqual({
+        success: false,
+        error: "Failed to fetch more pins.",
+      });
+      expect(resolvePhotoUrl).not.toHaveBeenCalled();
     });
   });
 });

@@ -49,6 +49,10 @@ DEMO_ACCOUNT_EMAIL=                             # an existing read-only user
 DEMO_ACCOUNT_PASSWORD=
 PLAYWRIGHT_TESTING_EMAIL=                       # an existing test user
 PLAYWRIGHT_TESTING_PASSWORD=
+AWS_REGION=                                     # aws credentials
+AWS_S3_BUCKET_NAME=
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
 ```
 
 ## Testing
